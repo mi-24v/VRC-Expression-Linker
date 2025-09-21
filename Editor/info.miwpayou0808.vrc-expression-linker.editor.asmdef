@@ -1,0 +1,30 @@
+﻿{
+  "name": "info.miwpayou0808.vrc-expression-linker.editor",
+  "includePlatforms": [
+    "Editor"
+  ],
+  "references": [
+    "Unity.Burst",
+    "Unity.Mathematics",
+    "nadena.dev.ndmf",
+    "nadena.dev.ndmf.runtime",
+    "nadena.dev.ndmf.reactive-query.core",
+    "VRC.SDKBase"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "VRC.Dynamics.dll",
+    "VRC.SDK3.Dynamics.PhysBone.dll",
+    "VRC.SDK3.Dynamics.Contact.dll",
+    "VRCCore-Editor.dll",
+    "VRCSDK3A-Editor.dll",
+    "VRCSDK3A.dll",
+    "VRCSDKBase-Editor.dll",
+    "VRCSDKBase.dll",
+    "VRC.SDK3.Dynamics.Constraint.dll",
+    "System.Memory.dll",
+    "System.Collections.Immutable.dll"
+  ]
+}

@@ -1,0 +1,11 @@
+﻿{
+  "name": "info.miwpayou0808.vrc-expression-linker",
+  "displayName": "VRC Expression Linker",
+  "version": "0.1.0",
+  "description": "Link an animation clip & animator parameter to Modular Avatar Menu/Parameters for VRChat avatars.",
+  "unity": "2022.3",
+  "author": {
+    "name": "miwpayou0808",
+    "url": "https://github.com/mi-24v"
+  }
+}
