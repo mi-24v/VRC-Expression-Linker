@@ -25,6 +25,9 @@ namespace miwpayou0808.VrcExpressionLinker
 
         [Tooltip("parameter name (empty if auto generating)")]
         public string expressionParameterName;
+        
+        [Tooltip("initial value")]
+        public int defaultValue;
 
         [Header("Options")] public bool createAnimatorLayerIfMissing = true;
         public string animatorLayerName = "VRCExpressionsLinker_Auto";

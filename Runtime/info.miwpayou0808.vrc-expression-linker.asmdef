@@ -1,5 +1,6 @@
 ﻿{
-  "name": "info.miwpayou0808.vrc-expression-linker.runtime",
+  "name": "info.miwpayou0808.vrc-expression-linker",
+  "rootNamespace": "miwpayou0808.VrcExpressionLinker",
   "references": [
     "VRC.SDK3.Avatars",
     "nadena.dev.modular-avatar.core",
