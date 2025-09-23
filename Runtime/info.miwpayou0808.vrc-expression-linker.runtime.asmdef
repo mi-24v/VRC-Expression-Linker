@@ -1,0 +1,17 @@
+﻿{
+  "name": "info.miwpayou0808.vrc-expression-linker.runtime",
+  "references": [
+    "VRC.SDK3.Avatars",
+    "nadena.dev.modular-avatar.core",
+    "nadena.dev.ndmf"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}
