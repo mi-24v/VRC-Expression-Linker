@@ -7,7 +7,8 @@
     "nadena.dev.ndmf",
     "nadena.dev.ndmf.runtime",
     "nadena.dev.ndmf.reactive-query.core",
-    "VRC.SDKBase"
+    "VRC.SDKBase",
+    "AnimatorAsCode.V1"
   ],
   "excludePlatforms": [],
   "allowUnsafeCode": false,

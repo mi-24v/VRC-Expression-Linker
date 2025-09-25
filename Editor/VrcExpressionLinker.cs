@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using AnimatorAsCode.V1;
 using UnityEditor;
 using UnityEditor.Animations;
 using UnityEngine;
@@ -9,28 +10,28 @@ using UnityEngine;
 namespace miwpayou0808.VrcExpressionLinker.Editor
 {
     using RuntimeSetting = miwpayou0808.VrcExpressionLinker.VrcExpressionLinkerSetting;
-    using RuntimeLink    = miwpayou0808.VrcExpressionLinker.ExpressionMenuLink;
+    using RuntimeLink = miwpayou0808.VrcExpressionLinker.ExpressionMenuLink;
 
     [CustomEditor(typeof(RuntimeSetting))]
     public class VrcExpressionLinkerSettingEditor : UnityEditor.Editor
     {
-        private bool _showPreview;
+        bool _showPreview;
 
         public override void OnInspectorGUI()
         {
             DrawDefaultInspector();
-
             var setting = (RuntimeSetting)target;
 
-            EditorGUILayout.Space(8);
+            EditorGUILayout.Space();
+
             if (GUILayout.Button("1) 値を自動採番（ハッシュ）して保存"))
             {
-                Undo.RecordObject(setting, "Auto-assign Values");
+                Undo.RecordObject(setting, "Auto-assign values");
                 IntValueAllocator.EnsureValues(setting);
-                EditorUtility.DisplayDialog("VRC Expression Linker", "未割当（0）の要素にハッシュ由来の値を採番しました。", "OK");
+                EditorUtility.DisplayDialog("OK", "未割当の要素に値を採番しました。", "OK");
             }
 
-            _showPreview = EditorGUILayout.Foldout(_showPreview, "割当済み値（読み取り専用プレビュー）");
+            _showPreview = EditorGUILayout.Foldout(_showPreview, "割当済み値（read-only）");
             if (_showPreview)
             {
                 EditorGUI.indentLevel++;
@@ -42,164 +43,140 @@ namespace miwpayou0808.VrcExpressionLinker.Editor
                     EditorGUILayout.IntField("Value", l.Value);
                     EditorGUILayout.EndHorizontal();
                 }
+
                 EditorGUI.indentLevel--;
             }
 
-            EditorGUILayout.Space(8);
-            using (new EditorGUI.DisabledScope(setting.expressionMenuLinks == null || setting.expressionMenuLinks.Count == 0))
-            {
-                if (GUILayout.Button("2) Animatorレイヤーを生成（int param == 値 で遷移）"))
-                {
-                    TryGenerateAnimator(setting);
-                }
-            }
+            EditorGUILayout.Space();
 
-            EditorGUILayout.Space(8);
-            using (new EditorGUI.DisabledScope(setting.expressionMenuLinks == null || setting.expressionMenuLinks.Count == 0))
+            using (new EditorGUI.DisabledScope(setting.TargetController == null || setting.maAttachTarget == null))
             {
-                if (GUILayout.Button("3)（任意）MAメニュー雛形を作成（同一intをセットする項目群）"))
+                if (GUILayout.Button("2) 生成：Animatorレイヤー＋MA MenuItem/Parameters（指定先に作成）"))
                 {
-                    TryScaffoldMenu(setting);
+                    GenerateAll(setting);
                 }
             }
 
             EditorGUILayout.HelpBox(
-                "手順:\n" +
-                "1) 値を自動採番（ハッシュ）… expressionMenuLinks の Value を埋めて保存（既存は保持）\n" +
-                "2) Animator レイヤー生成 … int パラメータで各値へ遷移するステート群を自動作成\n" +
-                "3) メニュー雛形 … Modular Avatar 側に SubMenu/子項目（値セット）を雛形生成（任意）",
+                "・レイヤーは Setting.targetController に作成\n" +
+                "・MA MenuItem/Parameters は Setting.maAttachTarget に付与\n" +
+                "・MA Parameters は Intのparamだけを保持（既存は上書き）",
                 MessageType.Info);
         }
 
-        // ---------------- Animator 生成 ----------------
-
-        private void TryGenerateAnimator(RuntimeSetting setting)
+        private void GenerateAll(RuntimeSetting setting)
         {
-            // 0) 値の割当（未割当のみ）
+            // 必須チェック
+            if (setting.TargetController == null)
+            {
+                Fail("targetController を指定してください。");
+                return;
+            }
+
+            if (setting.maAttachTarget == null)
+            {
+                Fail("maAttachTarget を指定してください。");
+                return;
+            }
+
+            // 値割当（未割当のみ）
             IntValueAllocator.EnsureValues(setting);
 
-            // 1) アバタールート推定（選択中）
-            var go = Selection.activeGameObject;
-            if (go == null) { Fail("アバターのRoot GameObjectを選択して実行してください。"); return; }
-
-            var avatarDesc = GetComponentByTypeName(go, "VRCAvatarDescriptor");
-            if (avatarDesc == null) { Fail("選択対象に VRCAvatarDescriptor が見つかりません。"); return; }
-
-            // 2) paramName 決定
+            // paramName 決定
             bool autoCreated = false;
             var paramName = setting.expressionParameterName;
             if (string.IsNullOrWhiteSpace(paramName))
             {
                 paramName = NameUtil.MakeAutoParam("vrcmaexpr", 8);
-                autoCreated = true;
                 setting.expressionParameterName = paramName;
+                autoCreated = true;
                 EditorUtility.SetDirty(setting);
             }
 
-            // 3) MA / VRC のパラメータ存在チェック（Int）
-            bool existsInMA  = ExistsInModularAvatarParameters_Int(go, paramName);
-            bool existsInVRC = ExistsInVRCExpressionParameters_Int(avatarDesc, paramName);
+            var targetController = setting.ResolveAnimatorController();
+            
+            // 1) AnimatorController にレイヤー生成（Int == Value 遷移）
+            SetupAnimatorLayer_Int_AAC(targetController, setting, paramName);
 
-            if (!existsInMA && !existsInVRC)
-            {
-                if (autoCreated)
-                {
-                    EnsureInMAParameters_Int(go, paramName, isSaved: true);
-                    existsInMA = true;
-                }
-                else
-                {
-                    Fail($"指定パラメータ '{paramName}' は MA Parameters / VRC Expression Parameters のいずれにも存在しません（型: Int）。");
-                    return;
-                }
-            }
-
-            // 4) Animator セットアップ（Intパラメータ == link.Value で各状態へ）
-            SetupAnimatorLayer_Int(go, setting, paramName);
+            // 2) maAttachTarget に MA Parameters（そのInt一発だけ）／MenuItem（各値項目）を付与
+            EnsureMAParameters_OnlyInt(setting.maAttachTarget, paramName, isSaved: true);
+            ScaffoldMenuItems_SetInt(setting.maAttachTarget, paramName, setting.expressionMenuLinks);
 
             EditorUtility.DisplayDialog("VRC Expression Linker",
-                $"OK: Animatorレイヤー '{setting.animatorLayerName}' に param '{paramName}'（int）で状態遷移を構築しました。",
+                $"OK: Controller '{targetController.name}' にレイヤー生成、\n" +
+                $"    '{setting.maAttachTarget.name}' に MA Parameters と MenuItem を作成しました。\n" +
+                (autoCreated ? $"（param: {paramName} は自動生成）" : $"（param: {paramName} を使用）"),
                 "OK");
         }
 
-        private static void SetupAnimatorLayer_Int(GameObject root, RuntimeSetting setting, string paramName)
+        /// <summary> Animator: 指定の AnimatorController に構築 </summary>
+        private static void SetupAnimatorLayer_Int_AAC(AnimatorController ctrl, RuntimeSetting setting,
+            string paramName)
         {
-            var animator = root.GetComponent<Animator>();
-            if (animator == null || animator.runtimeAnimatorController == null)
+            if (ctrl == null)
             {
-                Fail("Animator / Controller が見つかりません（FX想定）。");
+                Fail("AnimatorController が null");
                 return;
             }
 
-            var ctrl = animator.runtimeAnimatorController as AnimatorController;
-            if (ctrl == null) { Fail("AnimatorController ではありません。"); return; }
-
-            // int パラメータ追加
-            if (!ctrl.parameters.Any(p => p.name == paramName))
-                ctrl.AddParameter(paramName, AnimatorControllerParameterType.Int);
-
-            // レイヤー
-            var layer = ctrl.layers.FirstOrDefault(l => l.name == setting.animatorLayerName);
-            if (layer.stateMachine == null && setting.createAnimatorLayerIfMissing)
+            if (setting.maAttachTarget == null)
             {
-                layer = new AnimatorControllerLayer
-                {
-                    name = setting.animatorLayerName,
-                    defaultWeight = 1f,
-                    stateMachine = new AnimatorStateMachine()
-                };
-                ctrl.AddLayer(layer);
-            }
-            if (layer.stateMachine == null)
-            {
-                Fail("対象レイヤーが見つからず、作成も無効になっています。");
+                Fail("maAttachTarget を指定してください。");
                 return;
             }
 
-            var sm = layer.stateMachine;
-
-            // 既存の自動生成ステート（命名規則）を掃除（任意）
-            foreach (var st in sm.states.Where(s => s.state.name.StartsWith("Val_")).ToArray())
+            // 1) AAC を初期化（最小構成）
+            //   - AnimatorRoot / DefaultValueRoot はアニメーションの相対パス解決に使われます
+            //   - AssetContainer は生成アセットの置き場。ここでは SO 自体を入れておけば十分
+            //   - UseWriteDefaults はプロジェクト方針に合わせて
+            const bool UseWriteDefaults = false;
+            var aac = AacV1.Create(new AacConfiguration
             {
-                sm.RemoveState(st.state);
+                SystemName = "VRCExpressionLinker",
+                AnimatorRoot = setting.maAttachTarget.transform,
+                DefaultValueRoot = setting.maAttachTarget.transform,
+                AssetKey = setting.GetInstanceID().ToString(), // 安定キー（任意で GUID 等に変更可）
+                AssetContainer = setting,
+                ContainerMode = AacConfiguration.Container.Everything,
+                DefaultsProvider = new AacDefaultsProvider(UseWriteDefaults)
+            }); // :contentReference[oaicite:1]{index=1}
+
+            // 2) 既存の自動生成レイヤーを掃除（冪等性のため、同名は作り直し）
+            var layerIndex = Array.FindIndex(ctrl.layers, l => l.name == setting.animatorLayerName);
+            if (layerIndex >= 0)
+            {
+                ctrl.RemoveLayer(layerIndex);
             }
 
-            // Off(default)
-            var off = sm.states.FirstOrDefault(s => s.state.name == "Off").state;
-            if (off == null)
-            {
-                off = sm.AddState("Off");
-                off.motion = null;
-            }
-            sm.defaultState = off;
+            // 3) 既存コントローラに新規レイヤーを追加
+            //    CreateSupportingArbitraryControllerLayer は「既存コントローラにサポートレイヤーを作成」します
+            var layer = aac.CreateSupportingArbitraryControllerLayer(ctrl,
+                setting.animatorLayerName); // :contentReference[oaicite:2]{index=2}
 
-            // 値ごとのステート生成
+            // 4) int パラメータ作成（同名があれば再利用）
+            var p = layer.IntParameter(paramName); // :contentReference[oaicite:3]{index=3}
+
+            // 5) デフォルト（Off）ステート
+            var off = layer.NewState("Off"); // 既定で 1frame ダミー。表情用途なら無モーションでOK:contentReference[oaicite:4]{index=4}
+
+            // 6) 値ごとのステート & 遷移
             foreach (var link in setting.expressionMenuLinks)
             {
                 if (link == null || link.animationClip == null) continue;
 
-                var stateName = $"Val_{link.Value}_{San(link.menuName)}";
-                var on = sm.AddState(stateName);
-                on.motion = link.animationClip;
+                var st = layer.NewState($"Val_{link.Value}_{San(link.menuName)}")
+                    // 既存 AnimationClip をそのまま割当
+                    .WithAnimation(link
+                        .animationClip); // クリップ差し替えAPI（Reference: WithAnimation）:contentReference[oaicite:5]{index=5}
 
-                // Off -> On (param == value)
-                var toOn = off.AddTransition(on);
-                toOn.hasExitTime = false;
-                toOn.hasFixedDuration = true;
-                toOn.duration = 0f;
-                toOn.AddCondition(AnimatorConditionMode.Equals, link.Value, paramName);
+                // Off -> On（param == 値）
+                off.TransitionsTo(st)
+                    .When(p.IsEqualTo(link.Value)); // :contentReference[oaicite:6]{index=6}
 
-                // On -> Off (param != value)
-                var toOff = on.AddTransition(off);
-                toOff.hasExitTime = false;
-                toOff.hasFixedDuration = true;
-                toOff.duration = 0f;
-                toOff.AddCondition(AnimatorConditionMode.NotEqual, link.Value, paramName);
+                // On -> Off（param != 値）
+                st.TransitionsTo(off)
+                    .When(p.IsNotEqualTo(link.Value)); // :contentReference[oaicite:7]{index=7}
             }
-
-            // defaultValue に戻す経路（任意でOffへ合流）
-            // ここでは Off に Equals(defaultValue) の遷移を張らず、
-            // On 側の NotEqual 条件で自動的に外れる構成にしている。
         }
 
         private static string San(string s)
@@ -209,202 +186,86 @@ namespace miwpayou0808.VrcExpressionLinker.Editor
             return arr.Length == 0 ? "Unnamed" : new string(arr);
         }
 
-        // ---------------- MA メニュー雛形（任意） ----------------
-        // ここでは「SubMenu直下に Button（押下で int 値をセット）」の雛形だけ用意。
-        // 実際の MA/SDK バージョン差を吸収するため、SerializedObject で緩やかにアクセスします。
-        private void TryScaffoldMenu(RuntimeSetting setting)
-        {
-            var go = Selection.activeGameObject;
-            if (go == null) { Fail("アバターのRoot GameObjectを選択してください。"); return; }
-
-            // paramName 確定（空なら自動生成＋MA Int追加）
-            IntValueAllocator.EnsureValues(setting);
-            if (string.IsNullOrWhiteSpace(setting.expressionParameterName))
-            {
-                setting.expressionParameterName = NameUtil.MakeAutoParam("vrcmaexpr", 8);
-                EnsureInMAParameters_Int(go, setting.expressionParameterName, isSaved: true);
-                EditorUtility.SetDirty(setting);
-            }
-
-            // SubMenuコンテナとして ModularAvatarMenuItem を1つ
-            EnsureMenuItemSubMenu(go, $"Expressions/{setting.expressionParameterName}");
-
-            // 各リンク用の子Buttonを生成（param に特定の int をセットする想定）
-            foreach (var link in setting.expressionMenuLinks)
-            {
-                if (link?.animationClip == null) continue;
-                EnsureMenuItemButton_SetInt(go, setting.expressionParameterName, link.Value,
-                    menuPath: $"Expressions/{setting.expressionParameterName}/{link.menuName}");
-            }
-
-            EditorUtility.DisplayDialog("VRC Expression Linker",
-                "MAメニューの雛形を作成しました（SubMenu配下にButton群）。必要に応じて微調整してください。", "OK");
-        }
-
-        // --------------- MA/VRC Parameters 存在確認・追加 ---------------
-
-        private static bool ExistsInVRCExpressionParameters_Int(Component avatarDesc, string param)
-        {
-            try
-            {
-                var so = new SerializedObject(avatarDesc);
-                var prop = so.FindProperty("expressionParameters");
-                if (prop == null) return false;
-                var objRef = prop.objectReferenceValue as ScriptableObject;
-                if (objRef == null) return false;
-
-                var soParams = new SerializedObject(objRef);
-                var arr = soParams.FindProperty("parameters"); // VRCExpressionParameters.parameters
-                if (arr == null || !arr.isArray) return false;
-
-                for (int i = 0; i < arr.arraySize; i++)
-                {
-                    var elem = arr.GetArrayElementAtIndex(i);
-                    var nameProp = elem.FindPropertyRelative("name");
-                    if (nameProp != null && nameProp.stringValue == param)
-                    {
-                        var typeProp = elem.FindPropertyRelative("valueType");
-                        // enum の表示名に依存するので "Int" 表示を確認
-                        if (typeProp != null && typeProp.propertyType == SerializedPropertyType.Enum)
-                        {
-                            var ok = EnumDisplayEquals(typeProp, "Int");
-                            return ok;
-                        }
-                        return true;
-                    }
-                }
-                return false;
-            }
-            catch { return false; }
-        }
-
-        private static bool ExistsInModularAvatarParameters_Int(GameObject root, string param)
+        // ---- MA Parameters: 指定のInt一本だけに“置き換え” ----
+        private static void EnsureMAParameters_OnlyInt(GameObject target, string paramName, bool isSaved)
         {
             var t = GetTypeByName("ModularAvatarParameters");
-            if (t == null) return false;
-
-            var comp = root.GetComponent(t) ?? root.GetComponentInChildren(t, true);
-            if (comp == null) return false;
-
-            var so = new SerializedObject(comp);
-            var list = so.FindProperty("parameters"); // MA側のリスト
-            if (list == null || !list.isArray) return false;
-
-            for (int i = 0; i < list.arraySize; i++)
+            if (t == null)
             {
-                var e = list.GetArrayElementAtIndex(i);
-                var name = e.FindPropertyRelative("name");
-                if (name != null && name.stringValue == param)
-                {
-                    var typeProp = e.FindPropertyRelative("valueType") ?? e.FindPropertyRelative("parameterType");
-                    if (typeProp != null && typeProp.propertyType == SerializedPropertyType.Enum)
-                        return EnumDisplayEquals(typeProp, "Int");
-                    return true;
-                }
+                Fail("ModularAvatarParameters 型が見つかりません（MA未導入？）。");
+                return;
             }
-            return false;
-        }
 
-        private static void EnsureInMAParameters_Int(GameObject root, string param, bool isSaved)
-        {
-            var t = GetTypeByName("ModularAvatarParameters");
-            if (t == null) { Fail("ModularAvatarParameters 型が見つかりません（MA未導入？）。"); return; }
-
-            var comp = root.GetComponent(t) ?? root.AddComponent(t);
-
+            var comp = target.GetComponent(t) ?? target.AddComponent(t);
             var so = new SerializedObject(comp);
             var list = so.FindProperty("parameters");
             if (list == null || !list.isArray)
             {
-                Fail("ModularAvatarParameters.parameters が見つかりません。MAのバージョンに非対応の可能性。");
+                Fail("ModularAvatarParameters.parameters が見つかりません。");
                 return;
             }
 
-            // 既存チェック
-            for (int i = 0; i < list.arraySize; i++)
-            {
-                var e = list.GetArrayElementAtIndex(i);
-                var name = e.FindPropertyRelative("name");
-                if (name != null && name.stringValue == param) return; // 既にある
-            }
+            // 一旦クリアして1件だけ入れる
+            list.ClearArray();
+            list.InsertArrayElementAtIndex(0);
+            var e = list.GetArrayElementAtIndex(0);
 
-            list.InsertArrayElementAtIndex(list.arraySize);
-            var ne = list.GetArrayElementAtIndex(list.arraySize - 1);
+            e.FindPropertyRelative("name")?.SetString(paramName);
+            e.FindPropertyRelative("isSaved")?.SetBool(isSaved);
 
-            ne.FindPropertyRelative("name")?.SetString(param);
-            ne.FindPropertyRelative("isSaved")?.SetBool(isSaved);
-
-            var typeProp = ne.FindPropertyRelative("valueType") ?? ne.FindPropertyRelative("parameterType");
+            var typeProp = e.FindPropertyRelative("valueType") ?? e.FindPropertyRelative("parameterType");
             if (typeProp != null && typeProp.propertyType == SerializedPropertyType.Enum)
-            {
                 SetEnumByDisplay(typeProp, "Int");
-            }
 
             so.ApplyModifiedProperties();
         }
 
-        // ---------------- MA Menu 雛形ヘルパ ----------------
-
-        private static void EnsureMenuItemSubMenu(GameObject root, string menuPath)
+        // ---- MA MenuItem: 各 link.Value をセットするボタンを target に積む ----
+        private static void ScaffoldMenuItems_SetInt(GameObject target, string paramName,
+            List<RuntimeLink> expressionMenuLinks)
         {
             var t = GetTypeByName("ModularAvatarMenuItem");
-            if (t == null) { Fail("ModularAvatarMenuItem 型が見つかりません（MA未導入？）。"); return; }
-
-            var comp = root.GetComponent(t) ?? root.AddComponent(t);
-            var so = new SerializedObject(comp);
-
-            var ctl = so.FindProperty("control");
-            if (ctl == null) { Fail("ModularAvatarMenuItem.control が見つかりません。"); return; }
-
-            var typeProp = ctl.FindPropertyRelative("type");
-            if (typeProp != null && typeProp.propertyType == SerializedPropertyType.Enum)
+            if (t == null)
             {
-                SetEnumByDisplay(typeProp, "SubMenu");
+                Fail("ModularAvatarMenuItem 型が見つかりません。");
+                return;
             }
 
-            ctl.FindPropertyRelative("name")?.SetString(menuPath);
-
-            so.ApplyModifiedProperties();
-        }
-
-        private static void EnsureMenuItemButton_SetInt(GameObject root, string paramName, int value, string menuPath)
-        {
-            var t = GetTypeByName("ModularAvatarMenuItem");
-            if (t == null) return;
-
-            // 新しい MenuItem を子として追加（簡易に root に積む）
-            var comp = root.AddComponent(t);
-            var so = new SerializedObject(comp);
-
-            var ctl = so.FindProperty("control");
-            if (ctl == null) return;
-
-            var typeProp = ctl.FindPropertyRelative("type");
-            if (typeProp != null && typeProp.propertyType == SerializedPropertyType.Enum)
-                SetEnumByDisplay(typeProp, "Button"); // 押下で値セット
-
-            ctl.FindPropertyRelative("name")?.SetString(menuPath);
-
-            // parameter.name と parameter.value（名前は実装差があるため代表名で探索）
-            var param = ctl.FindPropertyRelative("parameter");
-            if (param != null)
+            foreach (var link in expressionMenuLinks)
             {
-                param.FindPropertyRelative("name")?.SetString(paramName);
-                // 値用のプロパティは MA の実装に依存（"value"/"floatValue"/"intValue" など）
-                (param.FindPropertyRelative("intValue") ??
-                 param.FindPropertyRelative("value"))?.SetInt(value);
+                if (link == null || link.animationClip == null) continue;
+
+                var comp = target.AddComponent(t);
+                var so = new SerializedObject(comp);
+                var ctl = so.FindProperty("control");
+                if (ctl == null)
+                {
+                    so.Dispose();
+                    continue;
+                }
+
+                // Button（押下で値セット）／名前は menuName をそのまま使用
+                var typeProp = ctl.FindPropertyRelative("type");
+                if (typeProp != null && typeProp.propertyType == SerializedPropertyType.Enum)
+                    SetEnumByDisplay(typeProp, "Button");
+
+                ctl.FindPropertyRelative("name")?.SetString(link.menuName ?? $"Val {link.Value}");
+
+                var param = ctl.FindPropertyRelative("parameter");
+                if (param != null)
+                {
+                    param.FindPropertyRelative("name")?.SetString(paramName);
+                    // 値フィールドは実装差があるので代表的な名前を順に探す
+                    (param.FindPropertyRelative("intValue") ??
+                     param.FindPropertyRelative("value"))?.SetInt(link.Value);
+                }
+
+                so.ApplyModifiedProperties();
+                so.Dispose();
             }
-
-            so.ApplyModifiedProperties();
         }
 
-        // ---------------- 低レベルユーティリティ ----------------
-
-        private static Component GetComponentByTypeName(GameObject go, string typeName)
-        {
-            var t = GetTypeByName(typeName);
-            return t == null ? null : go.GetComponent(t);
-        }
+        // ---- 汎用ユーティリティ ----
 
         private static Type GetTypeByName(string typeName)
         {
@@ -415,29 +276,19 @@ namespace miwpayou0808.VrcExpressionLinker.Editor
                 var tt = asm.GetTypes().FirstOrDefault(x => x.Name == typeName);
                 if (tt != null) return tt;
             }
-            return null;
-        }
 
-        private static bool EnumDisplayEquals(SerializedProperty enumProp, string display)
-        {
-            var names = enumProp.enumDisplayNames;
-            for (int i = 0; i < names.Length; i++)
-                if (string.Equals(names[i], display, StringComparison.OrdinalIgnoreCase))
-                    return true;
-            return false;
+            return null;
         }
 
         private static void SetEnumByDisplay(SerializedProperty enumProp, string display)
         {
             var names = enumProp.enumDisplayNames;
             for (int i = 0; i < names.Length; i++)
-            {
                 if (string.Equals(names[i], display, StringComparison.OrdinalIgnoreCase))
                 {
                     enumProp.enumValueIndex = i;
                     return;
                 }
-            }
         }
 
         private static void Fail(string msg)
@@ -447,23 +298,19 @@ namespace miwpayou0808.VrcExpressionLinker.Editor
         }
     }
 
-    // --------------- ハッシュベースの値採番 ---------------
-
+    // ---- 値の自動採番（ハッシュ＋線形プローブ） ----
     internal static class IntValueAllocator
     {
-        // 1..9999 範囲で割当。0 は未割当／default 用にリザーブ扱い
-        private const int Min = 1;
-        private const int Max = 9999;
+        const int Min = 1, Max = 9999;
 
         public static void EnsureValues(RuntimeSetting setting)
         {
-            if (setting == null || setting.expressionMenuLinks == null) return;
+            if (setting?.expressionMenuLinks == null) return;
 
             var used = new HashSet<int> { setting.defaultValue };
             foreach (var l in setting.expressionMenuLinks)
-            {
-                if (l != null && l.Value != 0) used.Add(l.Value);
-            }
+                if (l != null && l.Value != 0)
+                    used.Add(l.Value);
 
             foreach (var l in setting.expressionMenuLinks)
             {
@@ -504,11 +351,10 @@ namespace miwpayou0808.VrcExpressionLinker.Editor
                 int v = Min + ((start - Min + i) % (Max - Min + 1));
                 if (!used.Contains(v)) return v;
             }
-            throw new Exception("No free slot for int values.");
+
+            throw new Exception("No free slot");
         }
     }
-
-    // --------------- 名前生成 ---------------
 
     internal static class NameUtil
     {
@@ -523,18 +369,22 @@ namespace miwpayou0808.VrcExpressionLinker.Editor
         }
     }
 
-    // --------------- SerializedProperty 簡易Setter ---------------
-
     internal static class SerializedPropertyExt
     {
         public static void SetString(this SerializedProperty p, string v)
-        { if (p != null && p.propertyType == SerializedPropertyType.String) p.stringValue = v; }
+        {
+            if (p != null && p.propertyType == SerializedPropertyType.String) p.stringValue = v;
+        }
 
         public static void SetBool(this SerializedProperty p, bool v)
-        { if (p != null && p.propertyType == SerializedPropertyType.Boolean) p.boolValue = v; }
+        {
+            if (p != null && p.propertyType == SerializedPropertyType.Boolean) p.boolValue = v;
+        }
 
         public static void SetInt(this SerializedProperty p, int v)
-        { if (p != null && p.propertyType == SerializedPropertyType.Integer) p.intValue = v; }
+        {
+            if (p != null && p.propertyType == SerializedPropertyType.Integer) p.intValue = v;
+        }
     }
 }
 #endif
